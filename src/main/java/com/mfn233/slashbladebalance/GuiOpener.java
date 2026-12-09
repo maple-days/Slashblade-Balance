@@ -30,11 +30,8 @@ public final class GuiOpener {
             return;
         }
         pending = false;
-        Minecraft mc = Minecraft.getMinecraft();
-        if (mc.world == null && mc.currentScreen != null) {
-            // 还在主菜单也行，GuiBalance 不依赖世界
-        }
-        mc.displayGuiScreen(new GuiBalance());
+        // GuiBalance 不依赖世界，主菜单直接打开也可以
+        Minecraft.getMinecraft().displayGuiScreen(new GuiBalance());
         SlashbladeBalance.LOGGER.info("Balance GUI opened");
     }
 }

@@ -49,7 +49,7 @@ public final class BalanceConfig {
     }
 
 
-    /** GUI 用：按配置顺序返回 key / value */
+    /** GUI 用：按字母序返回 key / value（Configuration 的 category 不保留写入顺序） */
     public static List<String[]> entries() {
         List<String[]> out = new ArrayList<String[]>();
         Configuration c = cfg();
@@ -74,23 +74,47 @@ public final class BalanceConfig {
                 || "DamageAPMultiplier".equals(key) || "DamageAPLimit".equals(key);
     }
 
-    /** 写入一个键；能热生效的顺手推给静态字段。返回给玩家看的说明 */
-    public static String set(String key, String value) {
+    /** set() 的结果：调用方（命令 / GUI）用它判断成败，不再靠嗅探颜色码 */
+    public static final class Result {
+        public final boolean ok;
+        public final String message;
+
+        private Result(boolean ok, String message) {
+            this.ok = ok;
+            this.message = message;
+        }
+
+        static Result ok(String message) {
+            return new Result(true, message);
+        }
+
+        static Result fail(String message) {
+            return new Result(false, message);
+        }
+    }
+
+    /** 写入一个键；能热生效的顺手推给静态字段 */
+    public static Result set(String key, String value) {
         Configuration c = cfg();
         if (c == null) {
-            return "§cSlashBlade 的配置还没加载";
+            return Result.fail("§cSlashBlade 的配置还没加载");
         }
         Property p = c.getCategory(CATEGORY).get(key);
         if (p == null) {
-            return "§c没有这个键：" + key;
+            return Result.fail("§c没有这个键：" + key);
         }
         String old = p.getString();
-        p.set(value);
-        c.save();
+        try {
+            p.set(value);
+            c.save();
+        } catch (Exception e) {
+            SlashbladeBalance.LOGGER.warn("Failed to write {} = {}", key, value, e);
+            return Result.fail("§c" + key + " 写入失败：" + e.getMessage());
+        }
 
         String live = applyLive(key, value);
-        return "§a" + key + " ： §7" + old + " §f→ §a" + value
-                + (live.isEmpty() ? " §8（重启后生效）" : " §8" + live);
+        return Result.ok("§a" + key + " ： §7" + old + " §f→ §a" + value
+                + (live.isEmpty() ? " §8（重启后生效）" : " §8" + live));
     }
 
     /** 重新从磁盘读一遍，并把可热的键推下去 */

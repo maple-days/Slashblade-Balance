@@ -67,18 +67,31 @@ public final class BladeDump {
         return false;
     }
 
+    /**
+     * 导出目录。
+     *
+     * 用 Forge 的 Loader.getConfigDir()（= <gameDir>/config），服务端与客户端都可用。
+     * 原先用 Minecraft.getMinecraft().gameDir 是客户端专属类，专用服务器上执行
+     * /sbb dump 会抛 NoClassDefFoundError（Error，命令外层的 catch (Exception) 接不住）。
+     */
     public static File file() {
-        File dir = new File(net.minecraft.client.Minecraft.getMinecraft().gameDir,
-                "config/slashbladebalance");
+        File dir = new File(net.minecraftforge.fml.common.Loader.instance().getConfigDir(),
+                "slashbladebalance");
         if (!dir.isDirectory()) {
             dir.mkdirs();
         }
         return new File(dir, "blades.tsv");
     }
 
-    /** 产物签名 → 配方类名，用于判断"这把刀有没有配方" */
-    private static Map<String, String> recipeIndex() {
-        Map<String, String> index = new HashMap<String, String>();
+    /**
+     * 产物签名 → 配方类名（可能多个）。
+     *
+     * 必须收集全部类名：同一个产物常有多条配方（觉醒 / 升级 / 自定义），
+     * 早先的实现用 containsKey 只留第一个，导致 recipeClass 列严重失真
+     * （实测 226 行里 RecipeAwakeBlade 独占 73 条，RecipeUpgradeBlade 一条都没有）。
+     */
+    private static Map<String, List<String>> recipeIndex() {
+        Map<String, List<String>> index = new HashMap<String, List<String>>();
         for (IRecipe recipe : ForgeRegistries.RECIPES) {
             ItemStack out;
             try {
@@ -90,8 +103,14 @@ public final class BladeDump {
                 continue;
             }
             String sig = signature(out);
-            if (!index.containsKey(sig)) {
-                index.put(sig, recipe.getClass().getSimpleName());
+            String cls = recipe.getClass().getSimpleName();
+            List<String> classes = index.get(sig);
+            if (classes == null) {
+                classes = new ArrayList<String>();
+                index.put(sig, classes);
+            }
+            if (!classes.contains(cls)) {
+                classes.add(cls);
             }
         }
         return index;
@@ -125,37 +144,38 @@ public final class BladeDump {
     /** 导出一张表，返回行数 */
     public static int dump() throws Exception {
         List<ItemStack> blades = collect();
-        Map<String, String> recipes = recipeIndex();
+        Map<String, List<String>> recipes = recipeIndex();
         Set<String> seen = new HashSet<String>();
-        PrintWriter w = new PrintWriter(file(), "UTF-8");
-        w.println("display\titem\tmeta\tmodel\ttexture\tbaseAttack\tmaxDamage\tsoul\tkill\tsaId\tsaClass\thasRecipe\trecipeClass");
         int n = 0;
-        for (ItemStack stack : blades) {
-            NBTTagCompound tag = ItemSlashBlade.getItemTagCompound(stack);
-            String display = tag == null ? "" : ItemSlashBladeNamed.CurrentItemName.get(tag);
-            String model = tag == null ? "" : ItemSlashBlade.ModelName.get(tag);
-            String texture = tag == null ? "" : ItemSlashBlade.TextureName.get(tag);
-            float base = tag == null ? 0f : ItemSlashBlade.BaseAttackModifier.get(tag);
-            int saId = tag == null ? 0 : ItemSlashBlade.SpecialAttackType.get(tag);
-            int soul = tag == null ? 0 : ItemSlashBlade.ProudSoul.get(tag);
-            int kill = tag == null ? 0 : ItemSlashBlade.KillCount.get(tag);
+        try (PrintWriter w = new PrintWriter(file(), "UTF-8")) {
+            w.println("display\titem\tmeta\tmodel\ttexture\tbaseAttack\tmaxDamage\tsoul\tkill\tsaId\tsaClass\thasRecipe\trecipeClass");
+            for (ItemStack stack : blades) {
+                NBTTagCompound tag = ItemSlashBlade.getItemTagCompound(stack);
+                String display = tag == null ? "" : ItemSlashBladeNamed.CurrentItemName.get(tag);
+                String model = tag == null ? "" : ItemSlashBlade.ModelName.get(tag);
+                String texture = tag == null ? "" : ItemSlashBlade.TextureName.get(tag);
+                float base = tag == null ? 0f : ItemSlashBlade.BaseAttackModifier.get(tag);
+                int saId = tag == null ? 0 : ItemSlashBlade.SpecialAttackType.get(tag);
+                int soul = tag == null ? 0 : ItemSlashBlade.ProudSoul.get(tag);
+                int kill = tag == null ? 0 : ItemSlashBlade.KillCount.get(tag);
 
-            String key = signature(stack);
-            if (!seen.add(key)) {
-                continue;
+                String key = signature(stack);
+                if (!seen.add(key)) {
+                    continue;
+                }
+                List<String> classes = recipes.get(key);
+                String item = stack.getItem().getRegistryName() == null ? "?"
+                        : stack.getItem().getRegistryName().toString();
+                w.println(String.join("\t",
+                        display, item, String.valueOf(stack.getMetadata()), model, texture,
+                        String.format("%.2f", base), String.valueOf(stack.getMaxDamage()),
+                        String.valueOf(soul), String.valueOf(kill),
+                        String.valueOf(saId), saClass(saId),
+                        classes == null ? "N" : "Y",
+                        classes == null ? "" : String.join("|", classes)));
+                n++;
             }
-            String sig = recipes.get(key);
-            String item = stack.getItem().getRegistryName() == null ? "?"
-                    : stack.getItem().getRegistryName().toString();
-            w.println(String.join("\t",
-                    display, item, String.valueOf(stack.getMetadata()), model, texture,
-                    String.format("%.2f", base), String.valueOf(stack.getMaxDamage()),
-                    String.valueOf(soul), String.valueOf(kill),
-                    String.valueOf(saId), saClass(saId),
-                    sig == null ? "N" : "Y", sig == null ? "" : sig));
-            n++;
         }
-        w.close();
         return n;
     }
 

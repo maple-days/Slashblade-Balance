@@ -1,233 +1,153 @@
 package com.mfn233.slashbladebalance;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiListExtended;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiTextField;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+
+import org.lwjgl.input.Keyboard;
 
 /**
  * /sbb gui 打开的平衡面板。
  *
- * 按钮是**原版 GuiButton**：悬停、按下、点击音效都由原版处理。
- * 滚动是自己做的：每帧把每个按钮的 y 按滚动偏移重算，超出视口的隐藏，
- * 右侧画一条和原版同款的滚动条（黑轨道 + 灰滑块），支持拖动与点轨道跳转。
+ * 结构全部用原版现成控件，不再自己画：
+ *   - 列表与滚动条 = {@link GuiListExtended}（继承自 GuiSlot，自带滚轮、轨道、滑块、滚动吸附）
+ *   - 每行的输入框   = {@link GuiTextField}（自带光标、选区、剪贴板、输入校验）
+ *   - 按钮           = {@link GuiButton}
  *
- * 为什么不用 GuiListExtended：它是"整块列表控件"，会把标题和分隔线一起接管；
- * 而这里只有 8 行、每行要放两个真按钮，手动排布反而更简单可控。
+ * 为什么每行用输入框而不是 GuiSlider：这 8 个键里 DamageLimit / DamageAPLimit 用 -1
+ * 表示"不限制"，线性滑条对 -1 这个哨兵值没有意义；输入框对所有键都成立，
+ * 也免去了"100 要点 100 下"的问题（旧版用 ±1 按钮 + Shift ×10 也只是缓解）。
+ *
+ * 每行的控件由 Entry 自己持有并转发鼠标事件，这是原版 GuiOptionsRowList / GuiKeyBindingList
+ * 的既有做法（Entry 里放控件，mousePressed/mouseReleased 转发），不是创新。
  */
 public class GuiBalance extends GuiScreen {
 
-    private static final int ROW_H = 26;
-    private static final int BTN_W = 22;
-    private static final int BTN_H = 20;
-    private static final int BAR_W = 6;
+    private static final int ROW_H = 24;
+    private static final int CARD_W = 360;
+    private static final int FIELD_W = 72;
+    private static final int FIELD_H = 18;
 
-    private final Map<String, String> pending = new LinkedHashMap<String, String>();
-    private final List<String[]> entries = new ArrayList<String[]>();
+    private static final int ID_SAVE = 1000;
+    private static final int ID_RELOAD = 1001;
+    private static final int ID_CLOSE = 1002;
 
+    private KeyList list;
     private String status = "";
-    private int panelX, panelY, panelW, panelH;
-    private int listTop, listBottom, viewportRows, scrollTop;
-
-    private boolean dragging;
-    private int dragStartY, dragStartScroll;
-    private int barX, thumbY, thumbH;
 
     @Override
     public void initGui() {
         this.buttonList.clear();
-        this.entries.clear();
-        this.entries.addAll(BalanceConfig.entries());
 
-        this.panelW = Math.min(this.width - 40, 440);
-        this.viewportRows = Math.max(1, (this.height - 150) / ROW_H);
-        this.panelH = 46 + viewportRows * ROW_H + 56;
-        this.panelX = (this.width - panelW) / 2;
-        this.panelY = (this.height - panelH) / 2;
+        int cardW = Math.min(CARD_W, this.width - 40);
+        int listTop = 52;
+        int listBottom = Math.max(listTop + ROW_H * 3, this.height - 70);
 
-        this.listTop = panelY + 44;
-        this.listBottom = listTop + viewportRows * ROW_H;
-        this.barX = panelX + panelW - 10;
-        this.scrollTop = Math.max(0, Math.min(scrollTop, maxScroll()));
+        this.list = new KeyList(this.width, this.height, listTop, listBottom, ROW_H, cardW);
+        this.list.reload();
 
-        for (int i = 0; i < entries.size(); i++) {
-            buttonList.add(new GuiButton(i * 2, 0, 0, BTN_W, BTN_H, "-"));
-            buttonList.add(new GuiButton(i * 2 + 1, 0, 0, BTN_W, BTN_H, "+"));
-        }
-
-        int footer = panelY + panelH - 30;
-        buttonList.add(new GuiButton(1000, panelX + 10, footer, 116, 20, "保存并应用"));
-        buttonList.add(new GuiButton(1001, panelX + 132, footer, 80, 20, "重载"));
-        buttonList.add(new GuiButton(1002, panelX + panelW - 90, footer, 80, 20, "关闭"));
-
-        layoutButtons();
+        int cx = this.width / 2;
+        int footer = this.list.bottom + 8;
+        this.buttonList.add(new GuiButton(ID_SAVE, cx - 155, footer, 100, 20, "保存并应用"));
+        this.buttonList.add(new GuiButton(ID_RELOAD, cx - 50, footer, 100, 20, "重载"));
+        this.buttonList.add(new GuiButton(ID_CLOSE, cx + 55, footer, 100, 20, "关闭"));
     }
 
-    private int maxScroll() {
-        return Math.max(0, entries.size() - viewportRows);
-    }
-
-    /** 按滚动偏移重排按钮；视口外的隐藏 */
-    private void layoutButtons() {
-        for (int i = 0; i < entries.size(); i++) {
-            GuiButton minus = buttonList.get(i * 2);
-            GuiButton plus = buttonList.get(i * 2 + 1);
-            int row = i - scrollTop;
-            boolean visible = row >= 0 && row < viewportRows;
-            minus.visible = visible;
-            plus.visible = visible;
-            if (visible) {
-                int y = listTop + row * ROW_H;
-                minus.x = panelX + panelW - 60;
-                minus.y = y;
-                plus.x = panelX + panelW - 32;
-                plus.y = y;
-            }
-        }
-    }
+    // ---------------------------------------------------------------- 绘制
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         this.drawDefaultBackground();
 
-        drawRect(panelX - 1, panelY - 1, panelX + panelW + 1, panelY + panelH + 1, 0xFF000000);
-        drawRect(panelX, panelY, panelX + panelW, panelY + panelH, 0xEE101418);
+        // 先画列表：GuiSlot 会用 overlayBackground 覆盖 top 以上 / bottom 以下两个区域，
+        // 标题必须画在它之后，否则会被盖掉。
+        this.list.drawScreen(mouseX, mouseY, partialTicks);
 
-        this.fontRenderer.drawString("§l拔刀剑平衡 §7difficulty", panelX + 10, panelY + 10, 0xFFFFFF);
-        drawRect(panelX + 8, panelY + 24, panelX + panelW - 8, panelY + 25, 0xFF3A4A5A);
-        this.fontRenderer.drawString("§8Damage* 四个键立即生效；其余写回后需重启",
-                panelX + 10, panelY + 30, 0x808A96);
+        this.drawCenteredString(this.fontRenderer, "拔刀剑平衡 §7difficulty", this.width / 2, 22, 0xFFFFFF);
+        this.drawCenteredString(this.fontRenderer,
+                "§8整数百分比（100 = 1.0 倍）；§a即时§8 的四项立即生效，其余保存后需重启",
+                this.width / 2, 36, 0x808A96);
 
-        for (int i = scrollTop; i < Math.min(entries.size(), scrollTop + viewportRows); i++) {
-            String key = entries.get(i)[0];
-            String value = entries.get(i)[1];
-            String shown = pending.containsKey(key) ? pending.get(key) : value;
-            boolean dirty = pending.containsKey(key) && !pending.get(key).equals(value);
-            int color = dirty ? 0xFFC46B : (BalanceConfig.isLive(key) ? 0x9AE6A0 : 0xC8D2DE);
-
-            int y = listTop + (i - scrollTop) * ROW_H;
-            this.fontRenderer.drawString(key, panelX + 12, y + 6, 0xC8D2DE);
-            String label = BalanceConfig.isLive(key) ? shown : shown + " §8(需重启)";
-            this.fontRenderer.drawString(label, panelX + panelW - 72 - this.fontRenderer.getStringWidth(label),
-                    y + 6, color);
-        }
-
-        drawScrollBar(mouseX, mouseY);
-
-        if (!status.isEmpty()) {
-            this.fontRenderer.drawString(status, panelX + 10, panelY + panelH - 46, 0xA0ACBC);
+        if (!this.status.isEmpty()) {
+            this.drawCenteredString(this.fontRenderer, this.status, this.width / 2, this.list.bottom + 32, 0xA0ACBC);
         }
 
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
-    private void drawScrollBar(int mouseX, int mouseY) {
-        int maxScroll = maxScroll();
-        if (maxScroll <= 0) {
-            dragging = false;
-            return;
+    @Override
+    public void updateScreen() {
+        super.updateScreen();
+        for (Entry e : this.list.entries) {
+            e.field.updateCursorCounter();
         }
-        int trackH = listBottom - listTop;
-        int contentH = entries.size() * ROW_H;
-        thumbH = Math.max(20, trackH * viewportRows / Math.max(1, entries.size()));
-        thumbH = Math.min(thumbH, trackH - 8);
-        int travel = trackH - thumbH;
-
-        if (dragging) {
-            int dy = mouseY - dragStartY;
-            scrollTop = dragStartScroll + (travel == 0 ? 0 : dy * maxScroll / travel);
-            scrollTop = Math.max(0, Math.min(maxScroll, scrollTop));
-            layoutButtons();
-        }
-        thumbY = listTop + (maxScroll == 0 ? 0 : scrollTop * travel / maxScroll);
-
-        drawRect(barX, listTop, barX + BAR_W, listBottom, 0xFF000000);
-        drawRect(barX, thumbY, barX + BAR_W, thumbY + thumbH, 0xFF808080);
-        drawRect(barX, thumbY, barX + BAR_W - 1, thumbY + thumbH - 1, 0xFFC0C0C0);
     }
+
+    // ---------------------------------------------------------------- 输入
 
     @Override
     public void handleMouseInput() throws IOException {
         super.handleMouseInput();
-        int dw = org.lwjgl.input.Mouse.getEventDWheel();
-        if (dw != 0 && maxScroll() > 0) {
-            scrollTop += dw > 0 ? -1 : 1;
-            scrollTop = Math.max(0, Math.min(maxScroll(), scrollTop));
-            layoutButtons();
-        }
+        this.list.handleMouseInput();
     }
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int mouseButton) throws IOException {
-        if (mouseButton == 0 && maxScroll() > 0
-                && mouseX >= barX && mouseX <= barX + BAR_W
-                && mouseY >= listTop && mouseY <= listBottom) {
-            if (mouseY >= thumbY && mouseY <= thumbY + thumbH) {
-                dragging = true;
-                dragStartY = mouseY;
-                dragStartScroll = scrollTop;
-                return;
+        boolean consumed = this.list.mouseClicked(mouseX, mouseY, mouseButton);
+        if (!consumed) {
+            // 点到空白处或按钮：所有输入框失焦
+            for (Entry e : this.list.entries) {
+                e.field.setFocused(false);
             }
-            int travel = (listBottom - listTop) - thumbH;
-            if (travel > 0) {
-                scrollTop = Math.max(0, Math.min(maxScroll(),
-                        (mouseY - listTop) * maxScroll() / travel));
-                layoutButtons();
-            }
-            return;
         }
         super.mouseClicked(mouseX, mouseY, mouseButton);
     }
 
     @Override
     protected void mouseReleased(int mouseX, int mouseY, int state) {
-        dragging = false;
+        this.list.mouseReleased(mouseX, mouseY, state);
         super.mouseReleased(mouseX, mouseY, state);
     }
 
     @Override
-    protected void actionPerformed(GuiButton button) throws IOException {
-        if (button.id < entries.size() * 2) {
-            int index = button.id / 2;
-            int dir = (button.id % 2 == 0) ? -1 : 1;
-            String key = entries.get(index)[0];
-            String cur = pending.containsKey(key) ? pending.get(key) : entries.get(index)[1];
-            try {
-                int v = Integer.parseInt(cur.trim()) + dir;
-                pending.put(key, String.valueOf(v));
-                status = "§7已修改 " + key + "，点「保存并应用」写回";
-            } catch (NumberFormatException e) {
-                status = "§c" + key + " 不是整数";
+    protected void keyTyped(char typedChar, int keyCode) throws IOException {
+        for (Entry e : this.list.entries) {
+            if (e.field.isFocused() && e.field.textboxKeyTyped(typedChar, keyCode)) {
+                e.refreshColor();
+                return;
             }
+        }
+        if (keyCode == Keyboard.KEY_RETURN) {
+            this.apply();
             return;
         }
+        super.keyTyped(typedChar, keyCode);
+    }
+
+    // ---------------------------------------------------------------- 动作
+
+    /** 调数值时让世界继续跑（沿用旧面板行为，默认值是 true 会暂停游戏） */
+    @Override
+    public boolean doesGuiPauseGame() {
+        return false;
+    }
+
+    @Override
+    protected void actionPerformed(GuiButton button) throws IOException {
         switch (button.id) {
-            case 1000: {
-                int ok = 0;
-                StringBuilder fail = new StringBuilder();
-                for (Map.Entry<String, String> e : pending.entrySet()) {
-                    String msg = BalanceConfig.set(e.getKey(), e.getValue());
-                    if (msg != null && msg.startsWith("§c")) {
-                        fail.append(" ").append(e.getKey());
-                    } else {
-                        ok++;
-                    }
-                }
-                pending.clear();
-                SlashbladeBalance.LOGGER.info("Balance GUI applied {} key(s)", ok);
-                this.mc.displayGuiScreen(new GuiBalance());
+            case ID_SAVE:
+                this.apply();
                 break;
-            }
-            case 1001:
+            case ID_RELOAD:
                 this.status = BalanceConfig.reload();
-                this.mc.displayGuiScreen(new GuiBalance());
+                this.list.reload();
                 break;
-            case 1002:
+            case ID_CLOSE:
                 this.mc.displayGuiScreen(null);
                 break;
             default:
@@ -235,8 +155,168 @@ public class GuiBalance extends GuiScreen {
         }
     }
 
-    @Override
-    public boolean doesGuiPauseGame() {
-        return false;
+    /**
+     * 只写回真正改动过的键。
+     *
+     * 不再切新实例：Entry 不是按钮，重建 entries 不影响 GuiScreen.mouseClicked 正在遍历的
+     * buttonList，所以在原地刷新即可 —— 这也是 0.2.0 修掉"反馈丢失"之后的自然演进。
+     */
+    private void apply() {
+        int ok = 0;
+        int changed = 0;
+        StringBuilder fail = new StringBuilder();
+
+        for (Entry e : this.list.entries) {
+            String typed = e.field.getText().trim();
+            if (typed.isEmpty() || typed.equals(e.original)) {
+                continue;
+            }
+            changed++;
+            BalanceConfig.Result r = BalanceConfig.set(e.key, typed);
+            if (r.ok) {
+                ok++;
+            } else {
+                fail.append(' ').append(e.key);
+            }
+        }
+
+        if (changed == 0) {
+            this.status = "§7没有改动";
+            return;
+        }
+        if (fail.length() == 0) {
+            this.status = "§a已应用 " + ok + " 项";
+        } else {
+            this.status = "§c" + ok + " 项已应用，失败：" + fail;
+        }
+        SlashbladeBalance.LOGGER.info("Balance GUI applied {} of {} changed key(s)", ok, changed);
+        this.list.reload();
+    }
+
+    // ---------------------------------------------------------------- 列表
+
+    /** 整块列表。滚动、滚动条、点击命中全部由 GuiSlot 负责。 */
+    private final class KeyList extends GuiListExtended {
+
+        private final List<Entry> entries = new ArrayList<Entry>();
+        private final int cardW;
+
+        KeyList(int width, int height, int top, int bottom, int slotHeight, int cardW) {
+            super(GuiBalance.this.mc, width, height, top, bottom, slotHeight);
+            this.cardW = cardW;
+        }
+
+        void reload() {
+            this.entries.clear();
+            int i = 0;
+            for (String[] e : BalanceConfig.entries()) {
+                this.entries.add(new Entry(e[0], e[1], i++));
+            }
+        }
+
+        @Override
+        protected int getSize() {
+            return this.entries.size();
+        }
+
+        @Override
+        public IGuiListEntry getListEntry(int index) {
+            return this.entries.get(index);
+        }
+
+        @Override
+        public int getListWidth() {
+            return this.cardW;
+        }
+
+        @Override
+        protected int getScrollBarX() {
+            // 紧贴卡片右缘，GuiSlot 会在 [x, x+6) 画轨道与滑块
+            return (this.width + this.cardW) / 2;
+        }
+    }
+
+    // ---------------------------------------------------------------- 行
+
+    /** 一个键一行：左边键名 + 即时/需重启标记，右边一个原版输入框。 */
+    private final class Entry implements GuiListExtended.IGuiListEntry {
+
+        private final String key;
+        private final String original;
+        private final GuiTextField field;
+
+        Entry(String key, String value, int index) {
+            this.key = key;
+            this.original = value;
+            this.field = new GuiTextField(index, GuiBalance.this.fontRenderer, 0, 0, FIELD_W, FIELD_H);
+            this.field.setMaxStringLength(8);
+            this.field.setCanLoseFocus(true);
+            this.field.setText(value);
+            this.refreshColor();
+        }
+
+        private void place(int insideLeft, int yPos) {
+            this.field.x = insideLeft + GuiBalance.this.list.cardW - FIELD_W - 16;
+            this.field.y = yPos + (ROW_H - FIELD_H) / 2;
+        }
+
+        @Override
+        public void updatePosition(int slotIndex, int x, int y, float partialTicks) {
+            this.place(x, y);
+        }
+
+        @Override
+        public void drawEntry(int slotIndex, int x, int y, int listWidth, int slotHeight,
+                              int mouseX, int mouseY, boolean isSelected, float partialTicks) {
+            this.place(x, y);
+
+            int labelY = y + (slotHeight - 8) / 2;
+            GuiBalance.this.fontRenderer.drawString(this.key, x + 4, labelY, 0xC8D2DE);
+
+            boolean live = BalanceConfig.isLive(this.key);
+            String tag = live ? "§a即时" : "§8需重启";
+            int tagX = x + 8 + GuiBalance.this.fontRenderer.getStringWidth(this.key);
+            GuiBalance.this.fontRenderer.drawString(tag, tagX, labelY, 0x808A96);
+
+            this.field.drawTextBox();
+        }
+
+        @Override
+        public boolean mousePressed(int slotIndex, int mouseX, int mouseY, int mouseEvent,
+                                    int relativeX, int relativeY) {
+            boolean hit = this.field.mouseClicked(mouseX, mouseY, mouseEvent);
+            if (hit && this.field.isFocused()) {
+                for (Entry other : GuiBalance.this.list.entries) {
+                    if (other != this) {
+                        other.field.setFocused(false);
+                    }
+                }
+            }
+            return hit;
+        }
+
+        @Override
+        public void mouseReleased(int slotIndex, int x, int y, int mouseEvent,
+                                  int relativeX, int relativeY) {
+            // 输入框不需要释放处理
+        }
+
+        /** 能解析成整数就用正常颜色，否则标红 —— 省得点了保存才知道写错 */
+        private void refreshColor() {
+            this.field.setTextColor(isInt(this.field.getText()) ? 0xE0E0E0 : 0xFF5555);
+        }
+
+        private boolean isInt(String s) {
+            String t = s == null ? "" : s.trim();
+            if (t.isEmpty()) {
+                return false;
+            }
+            try {
+                Integer.parseInt(t);
+                return true;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
     }
 }

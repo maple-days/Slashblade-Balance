@@ -30,9 +30,13 @@ public class CommandBladeBalance extends CommandBase {
         return "/sbb <dump|top|cfg>";
     }
 
+    /**
+     * 2 = 需要 OP。命令会写服务端磁盘（dump）和改服端难度配置（cfg set），
+     * 不能对普通玩家开放；单人/整合包内由 OP 自己使用，没有实际损失。
+     */
     @Override
     public int getRequiredPermissionLevel() {
-        return 0;
+        return 2;
     }
 
     @Override
@@ -109,7 +113,7 @@ public class CommandBladeBalance extends CommandBase {
                                 msg(sender, "§c用法：/sbb cfg set <键> <值>");
                                 return;
                             }
-                            msg(sender, BalanceConfig.set(args[2], args[3]));
+                            msg(sender, BalanceConfig.set(args[2], args[3]).message);
                             break;
                         }
                         case "reload":
